@@ -1,13 +1,26 @@
-name: Sovereign CI Workflow
+name: Cloudflare docs crawler source checks
 on:
   push:
-    branches: [ main, master ]
+    branches: [production]
   pull_request:
-    branches: [ main, master ]
+    branches: [production]
+permissions:
+  contents: read
 jobs:
-  build-and-test:
+  validate-crawler:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - name: Verify Architecture
-      run: echo "Sovereign Repository Architecture Verified"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify crawler script and npm entrypoint
+        run: |
+          node --check bin/crawl-api-links.js
+          node - <<'JS'
+          const { readFileSync, existsSync } = require('node:fs');
+          const pkg = JSON.parse(readFileSync('package.json','utf8'));
+          if (pkg.scripts?.['crawl-api-links'] !== 'node bin/crawl-api-links.js') process.exit(1);
+          if (!existsSync('bin/crawl-api-links.js')) process.exit(1);
+          console.log('Crawler entrypoint validated');
+          JS
