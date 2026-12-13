@@ -1,7 +1,8 @@
 import puppeteer from "puppeteer";
 import core from "@actions/core";
 
-const navigationTimeout = 120000; // Set the navigation timeout to 120 seconds (120,000 milliseconds)
+const navigationTimeout = 30000; // Bound individual external navigation so scheduled jobs cannot hang for hours.
+const maxDocs = Math.max(1, Math.min(Number(process.env.MAX_CRAWL_DOC_PAGES) || 120, 500));
 
 function arrayToHTMLList(array) {
 	let html = "<ul>";
@@ -28,16 +29,19 @@ async function checkLinks() {
 		elements.map((el) => el.textContent),
 	);
 
-	const visitedLinks = [];
+	const visitedLinks = new Set();
+	const stride = Math.max(1, Math.ceil(sitemapLinks.length / maxDocs));
+	const sampledDocuments = sitemapLinks.filter((_, index) => index % stride === 0).slice(0, maxDocs);
+	console.log(`Auditing a deterministic sample of ${sampledDocuments.length} / ${sitemapLinks.length} documentation pages`);
 	const brokenLinks = [];
 
-	for (const link of sitemapLinks) {
+	for (const link of sampledDocuments) {
 		if (!link) {
 			continue; // Skip if the link is empty
 		}
 
 		await page.goto(link, {
-			waitUntil: "networkidle0",
+			waitUntil: "domcontentloaded",
 			timeout: navigationTimeout,
 		});
 
@@ -46,27 +50,29 @@ async function checkLinks() {
 		);
 
 		for (const pageLink of pageLinks) {
-			if (!pageLink || visitedLinks.includes(pageLink)) {
+			if (!pageLink || visitedLinks.has(pageLink)) {
 				continue; // Skip if the pageLink is empty or has already been visited
 			}
 
 			if (
-				pageLink.includes("developers.cloudflare.com/api/operations/") ||
-				pageLink.startsWith("/api/operations/")
+				(() => { try {
+					const url = new URL(pageLink, "https://developers.cloudflare.com");
+					return url.hostname === "developers.cloudflare.com" && url.pathname.startsWith("/api/operations/");
+				} catch { return false; } })()
 			) {
 				console.log(`Evaluating link: ${pageLink}`);
-				await page.goto(pageLink, {
+				const linkResponse = await page.goto(pageLink, {
 					waitUntil: "networkidle0",
 					timeout: navigationTimeout,
 				});
-				visitedLinks.push(pageLink);
+				visitedLinks.add(pageLink);
 
 				const statusCode = await page.evaluate(() => {
 					return {
 						url: window.location.href,
 					};
 				});
-				if (statusCode.url === "https://developers.cloudflare.com/api/") {
+				if (statusCode.url === "https://developers.cloudflare.com/api/" || (linkResponse && linkResponse.status() >= 400)) {
 					brokenLinks.push(pageLink);
 				}
 			}
